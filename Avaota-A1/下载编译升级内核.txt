@@ -1,0 +1,38 @@
+# 参考链接：
+https://docs.avaota.fun/linux-manual/sdk-develop/kernel-dev/get-kernel
+https://docs.avaota.fun/linux-manual/sdk-develop/kernel-dev/build-kernel
+
+# 下载已经带BSP驱动的内核：
+git clone https://github.com/AvaotaSBC/linux.git -b linux-5.15 --depth=1
+或者打开网页https://github.com/AvaotaSBC/linux.git， 选择5.15分支，点击Code， 下载Zip包。
+
+
+# 进入内核目录，应用配置文件：
+CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make sun55i_t527_bsp_defconfig
+
+# 编译内核（内核版本当前是5.15.154）：
+CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make -j4
+
+# 生成的内核镜像：
+arch/arm64/boot/Image
+
+-------------------------
+# 更新内核、DTB、KO、Initrd到板子上。注意先备份原有内核、DTB等文件。
+
+## 1. 编译模块并安装到临时目录
+CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make modules_install INSTALL_MOD_PATH=./out_modules
+
+## 2. 将模块目录拷贝到板子
+scp -r out_modules/lib/modules/5.15.154  avaota@192.168.1.82:/lib/modules/
+
+## 3. 拷贝DTB到板子
+scp arch/arm64/boot/dts/allwinner/sun55i-t527-avaota-a1.dtb  avaota@192.168.1.82:/boot/dtb/allwinner/
+
+## 4. 拷贝内核Image
+scp arch/arm64/boot/Image avaota@192.168.1.82:/boot/
+
+## 5. 在板子上重新生成initramfs
+sudo update-initramfs -c -k 5.15.154
+
+## 6. 转换为U-Boot格式
+sudo mkimage -A arm64 -O linux -T ramdisk -C gzip -d /boot/initrd.img-5.15.154 /boot/uInitrd
