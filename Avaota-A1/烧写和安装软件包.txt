@@ -34,9 +34,14 @@ Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 
 
 ## 安装软件
-sudo apt remove  ufw  vim-common; sudo apt install vim
-sudo apt install usbutils v4l-utils  samba samba-common nfs-server
 sudo timedatectl set-timezone Asia/Shanghai
+sudo apt remove  ufw  vim-common; sudo apt install vim
+sudo apt install usbutils v4l-utils strace samba samba-common nfs-server
+
+
+## 串口自动登录， 只保留115200波特率
+sudo vi /lib/systemd/system/serial-getty@.service 
+ExecStart=-/sbin/agetty --autologin avaota --keep-baud 115200 - $TERM
 
 ## 添加便捷命令别名，在~/.bashrc尾部增加：
 export PS1='\w\$ '

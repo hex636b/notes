@@ -11,7 +11,7 @@ git clone https://github.com/AvaotaSBC/linux.git -b linux-5.15 --depth=1
 CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make sun55i_t527_bsp_defconfig
 
 # 编译内核（内核版本当前是5.15.154）：
-CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make -j4
+CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make -j 16
 
 # 生成的内核镜像：
 arch/arm64/boot/Image
@@ -22,17 +22,24 @@ arch/arm64/boot/Image
 ## 1. 编译模块并安装到临时目录
 CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make modules_install INSTALL_MOD_PATH=./out_modules
 
-## 2. 将模块目录拷贝到板子
-scp -r out_modules/lib/modules/5.15.154  avaota@192.168.1.82:/lib/modules/
+## 2. SOC板端执行，将服务器内核编译目录挂载到板端
+sudo mount -t nfs 192.168.1.24:/home/<user>/work  ~/work
+cd ~/work/avaota/linux-linux-5.15
 
-## 3. 拷贝DTB到板子
-scp arch/arm64/boot/dts/allwinner/sun55i-t527-avaota-a1.dtb  avaota@192.168.1.82:/boot/dtb/allwinner/
+## 3. 将模块目录拷贝到板子
+sudo cp -r out_modules/lib/modules/5.15.154  /lib/modules/
 
-## 4. 拷贝内核Image
-scp arch/arm64/boot/Image avaota@192.168.1.82:/boot/
+## 4. 拷贝DTB到板子
+sudo cp /boot/dtb/allwinner/sun55i-t527-avaota-a1.dtb /boot/dtb/allwinner/sun55i-t527-avaota-a1.dtb.bak
+sudo cp arch/arm64/boot/dts/allwinner/sun55i-t527-avaota-a1.dtb  /boot/dtb/allwinner/
 
-## 5. 在板子上重新生成initramfs
+## 5. 拷贝内核Image
+sudo cp /boot/Image /boot/Image.bak
+sudo cp arch/arm64/boot/Image /boot/
+
+## 6. 在板子上重新生成initramfs
 sudo update-initramfs -c -k 5.15.154
 
-## 6. 转换为U-Boot格式
+## 7. 转换为U-Boot格式
+sudo cp  /boot/uInitrd /boot/uInitrd.bak
 sudo mkimage -A arm64 -O linux -T ramdisk -C gzip -d /boot/initrd.img-5.15.154 /boot/uInitrd
