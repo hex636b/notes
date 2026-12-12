@@ -1,0 +1,152 @@
+--- a/bsp/drivers/mmc/sunxi-mmc.c
++++ b/bsp/drivers/mmc/sunxi-mmc.c
+@@ -202,9 +202,13 @@
+ 	struct mmc_request *mrq = NULL;
+ 
+ 	host = container_of(work, struct sunxi_mmc_host, sunxi_timerout_work.work);
+-	mrq = host->mrq;
+ 	SM_ERR(mmc_dev(host->mmc), "cmd11 timout\n");
+ 	spin_lock_irqsave(&host->lock, flags);
++	mrq = host->mrq;
++	if (!mrq) {
++		spin_unlock_irqrestore(&host->lock, flags);
++		return;
++	}
+ 
+ 	mrq->cmd->error = -ETIMEDOUT;
+ 	if (mrq->stop)
+@@ -236,6 +240,15 @@
+ 
+ 	host = container_of(work, struct sunxi_mmc_host, sunxi_timerout_work.work);
+ 	spin_lock_irqsave(&host->lock, flags);
++	/*
++	 * This work is only queued while a request is in flight.  Do not
++	 * re-arm it when the request has already been completed, otherwise
++	 * the timer would keep firing forever after the first request.
++	 */
++	if (!host->mrq) {
++		spin_unlock_irqrestore(&host->lock, flags);
++		return;
++	}
+ 	SM_ERR(mmc_dev(host->mmc), "timer timout\n");
+ 	queue_delayed_work(system_wq, \
+ 			&host->sunxi_timerout_work, \
+@@ -307,6 +320,24 @@
+ 	spin_unlock_irqrestore(&host->lock, flags);
+ }
+ 
++/*
++ * Single entry point for the request timeout delayed work.  It used to be
++ * re-initialised (INIT_DELAYED_WORK) for every request with a different
++ * handler for CMD11, which corrupts the workqueue state when the work is
++ * already queued or running.  Dispatch on the pending request instead.
++ */
++static void sunxi_mmc_timerout_work(struct work_struct *work)
++{
++	struct sunxi_mmc_host *host =
++		container_of(work, struct sunxi_mmc_host, sunxi_timerout_work.work);
++	struct mmc_request *mrq = READ_ONCE(host->mrq);
++
++	if (mrq && mrq->cmd && mrq->cmd->opcode == SD_SWITCH_VOLTAGE)
++		sunxi_cmd11_timerout_handle(work);
++	else
++		sunxi_timerout_handle(work);
++}
++
+ static bool sunxi_mmc_is_handle_request(struct sunxi_mmc_host *host)
+ {
+ 	return (host->mrq_type != MRQ_UNUSED);
+@@ -2669,10 +2700,8 @@
+ 	}
+ 
+ 	if (unlikely(cmd->opcode == SD_SWITCH_VOLTAGE) && host->ctl_spec_cap & SUNXI_CMD11_TIMEOUT_DETECT) {
+-		INIT_DELAYED_WORK(&host->sunxi_timerout_work, sunxi_cmd11_timerout_handle);
+ 		work_timeout = SUNXI_CMD11_TIMEOUT;
+ 	} else if (host->ctl_spec_cap & SUNXI_SC_EN_TIMEOUT_DETECT) {
+-		INIT_DELAYED_WORK(&host->sunxi_timerout_work, sunxi_timerout_handle);
+ 		work_timeout = SUNXI_TRANS_TIMEOUT;
+ 	}
+ 
+@@ -3093,6 +3122,8 @@
+ {
+ 	struct sunxi_mmc_host *host = mmc_priv(mmc);
+ 	unsigned long tick;
++	unsigned long flags;
++	struct mmc_request *stale_mrq = NULL;
+ 	u32 rval;
+ 	struct cqhci_host *cq_host = mmc->cqe_private;
+ 	u32 ctl;
+@@ -3134,6 +3165,35 @@
+ 		if (!(cqhci_readl(cq_host, CQHCI_CTL) & CQHCI_HALT)) {
+ 			SM_ERR(mmc_dev(host->mmc), "cqhci halt timeout when recovery doing!\n");
+ 		}
++
++		/*
++		 * A request which timed out in the legacy (non-CQE) path may
++		 * still occupy host->mrq.  The controller was just reset, so it
++		 * will never complete and every recovery command would fail
++		 * with -EBUSY.  Drop it now and report the error upstream.
++		 */
++		spin_lock_irqsave(&host->lock, flags);
++		if (host->mrq && !host->mrq_busy && !host->mrq_retry &&
++		    !host->manual_stop_mrq) {
++			stale_mrq = host->mrq;
++			host->mrq = NULL;
++			host->int_sum = 0;
++			host->wait_dma = false;
++		}
++		spin_unlock_irqrestore(&host->lock, flags);
++
++		if (stale_mrq) {
++			SM_ERR(mmc_dev(mmc), "drop stale request %px on cqe recovery\n",
++			       stale_mrq);
++			stale_mrq->cmd->error = -ETIMEDOUT;
++			if (stale_mrq->data) {
++				stale_mrq->data->error = -ETIMEDOUT;
++				stale_mrq->data->bytes_xfered = 0;
++			}
++			if (stale_mrq->stop)
++				stale_mrq->stop->error = -ETIMEDOUT;
++			sunxi_mmc_request_done(mmc, stale_mrq);
++		}
+ 	}
+ 	host->cqe_on = false;
+ 	host->has_recovery = true;
+@@ -3960,6 +4020,7 @@
+ 
+ 	spin_lock_init(&host->lock);
+ 	spin_lock_init(&host->read_lock);
++	INIT_DELAYED_WORK(&host->sunxi_timerout_work, sunxi_mmc_timerout_work);
+ 
+ 	ret = sunxi_mmc_resource_request(host, pdev);
+ 	if (ret)
+--- a/bsp/drivers/mmc/sunxi-mmc-v4p5x.c
++++ b/bsp/drivers/mmc/sunxi-mmc-v4p5x.c
+@@ -336,7 +336,13 @@
+ 	raw_sm_def = &mmc_clk_dly[speed_mod].raw_tm_sm_def[frq_index / 4];
+ 	m_str = mmc_clk_dly[speed_mod].mod_str;
+ 
+-	if (host->tuning_in_kernel) {
++	/*
++	 * Kernel tuning is performed in HS200 mode.  Its sample delay is not
++	 * valid for HS400, which has a separate command/data strobe delay
++	 * table.  Applying the HS200 delay to HS400 makes the HS400 switch
++	 * fail and the card fall back to 50 MHz HS.
++	 */
++	if (host->tuning_in_kernel && timing != MMC_TIMING_MMC_HS400) {
+ 		sam_dly = host->kernel_tuning_sample_dly;
+ 		SM_INFO(mmc_dev(host->mmc), "used kernel tuning, delay = %d\n", sam_dly);
+ 	} else {
+--- a/arch/arm64/boot/dts/allwinner/sun55i-t527-avaota-a1.dts
++++ b/arch/arm64/boot/dts/allwinner/sun55i-t527-avaota-a1.dts
+@@ -2426,6 +2426,10 @@
+ 	cqe-on;
+ 	ctl-cmdq-md = <0x2>;
+ 	max-frequency = <150000000>;
++	/* let the kernel re-tune HS200/HS400 sampling delays instead of
++	 * relying on the phase left over by boot0/u-boot
++	 */
++	execute_tuning_in_kernel;
+ 	vmmc-supply = <&reg_cldo3>;
+ 	/*emmc io vol 3.3v*/
+ 	/*vqmmc-supply = <&reg_aldo1>;*/
