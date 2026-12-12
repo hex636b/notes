@@ -19,27 +19,25 @@ arch/arm64/boot/Image
 -------------------------
 # 更新内核、DTB、KO、Initrd到板子上。注意先备份原有内核、DTB等文件。
 
-## 1. 编译模块并安装到临时目录
+## 1. 本地编译模块并安装到临时目录
 CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make modules_install INSTALL_MOD_PATH=./out_modules
 
-## 2. SOC板端执行，将服务器内核编译目录挂载到板端
+## 2. 在SOC板端执行下面这两条命令，将服务器目录挂载到板端
 sudo mount -t nfs 192.168.1.24:/home/<user>/work  ~/work
 cd ~/work/avaota/linux-linux-5.15
 
-## 3. 将模块目录拷贝到板子
+## 3. 在板端当前目录执行命令，拷贝模块目录
+sudo rm -fr /lib/modules/5.15.154
 sudo cp -r out_modules/lib/modules/5.15.154  /lib/modules/
 
-## 4. 拷贝DTB到板子
-sudo cp /boot/dtb/allwinner/sun55i-t527-avaota-a1.dtb /boot/dtb/allwinner/sun55i-t527-avaota-a1.dtb.bak
+## 4. 在板端当前目录执行命令，拷贝DTB
 sudo cp arch/arm64/boot/dts/allwinner/sun55i-t527-avaota-a1.dtb  /boot/dtb/allwinner/
 
-## 5. 拷贝内核Image
-sudo cp /boot/Image /boot/Image.bak
+## 5. 在板端当前目录执行命令，拷贝内核Image
 sudo cp arch/arm64/boot/Image /boot/
 
-## 6. 在板子上重新生成initramfs
+## 6. 在板端执行命令，重新生成initramfs
 sudo update-initramfs -c -k 5.15.154
 
-## 7. 转换为U-Boot格式
-sudo cp  /boot/uInitrd /boot/uInitrd.bak
+## 7. 在板端执行命令，将initrd文件转换为U-Boot格式
 sudo mkimage -A arm64 -O linux -T ramdisk -C gzip -d /boot/initrd.img-5.15.154 /boot/uInitrd
