@@ -38,6 +38,9 @@ sudo dd of=/dev/mmcblk1 if=/mnt/XXX.img
 ## 连接WIFI
 sudo nmcli dev wifi connect <SSID> password '<PASSWORD>'
 
+## 屏蔽掉 networkd 启动时的等待动作
+sudo systemctl mask systemd-networkd-wait-online.service
+
 ## 更换软件源  sudo vi /etc/apt/sources.list.d/ubuntu.sources
 Types: deb
 URIs: https://mirrors.tuna.tsinghua.edu.cn/ubuntu-ports

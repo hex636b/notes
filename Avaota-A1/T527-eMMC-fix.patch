@@ -170,3 +170,40 @@
  	vmmc-supply = <&reg_cldo3>;
  	/*emmc io vol 3.3v*/
  	/*vqmmc-supply = <&reg_aldo1>;*/
+--- a/bsp/drivers/power/regulator/axp2101-regulator.c
++++ b/bsp/drivers/power/regulator/axp2101-regulator.c
+@@ -1549,6 +1549,22 @@
+ 			desc = new_desc;
+ 		}
+ 
++		/*
++		 * Allocate the per-regulator data before registration and hand
++		 * it to the core as driver_data.  The core calls
++		 * set_voltage_time_sel() while applying the initial voltage
++		 * constraints inside regulator_register(); if driver_data still
++		 * pointed at the MFD struct (struct axp20x_dev), the delay
++		 * calculation would read the dev pointer as step/final and
++		 * mdelay() for a random amount of time (tens of seconds).
++		 */
++		rdev_data = devm_kzalloc(&pdev->dev, sizeof(*rdev_data), GFP_KERNEL);
++		if (!rdev_data) {
++			PMIC_DEV_ERR(&pdev->dev, "rdev_data kzalloc error %s\n", regulators[i].name);
++			return -ENOMEM;
++		}
++		config.driver_data = rdev_data;
++
+ 		rdev = devm_regulator_register(&pdev->dev, desc, &config);
+ 		if (IS_ERR(rdev)) {
+ 			PMIC_DEV_ERR(&pdev->dev, "Failed to register %s\n",
+@@ -1557,11 +1573,6 @@
+ 			return PTR_ERR(rdev);
+ 		}
+ 
+-		rdev_data = devm_kzalloc(&pdev->dev, sizeof(*rdev_data), GFP_KERNEL);
+-		if (!rdev_data) {
+-			PMIC_DEV_ERR(&pdev->dev, "rdev_data kzalloc error %s\n", regulators[i].name);
+-			return -ENOMEM;
+-		}
+ 		if (!of_property_read_u32(rdev->dev.of_node,
+ 				"regulator-step-delay-us", &dval))
+ 			rdev_data->rdev_delay.step = dval;

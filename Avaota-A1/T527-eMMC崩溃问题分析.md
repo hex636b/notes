@@ -1,4 +1,4 @@
-# Avaota-A1（T527）eMMC 稳定性问题分析报告
+# Avaota-A1（T527）eMMC 稳定性与启动卡顿问题分析报告
 
 ## 1. 概述
 
@@ -9,14 +9,18 @@
 | eMMC | HAG4a2，14.7 GiB，8 bit，HS400 150 MHz |
 | 根文件系统 | `/dev/mmcblk1p2` |
 | 现象 | 持续写入或空闲写日志一段时间后出现 `RCE`/`RTO`、I/O error；严重时 ext4 remount read-only；早期版本还会触发 `process_one_work` 空指针 panic |
+| 衍生问题 | 为消除 VCCQ 2.1V 而收紧 CLDO1 约束后，启动时 AXP2202 驱动算出随机的电压爬升延时，`mdelay()` 卡住 **126～150 秒**（详见第 7 章） |
 
-**结论：问题由两层原因叠加造成。**
+**结论：eMMC 问题由两层原因叠加造成；修复过程还引出一个启动卡顿问题。**
 
 1. **触发层：eMMC VCCQ 实际为 2.1V，超出 1.8V I/O 规范。**  
    原理图要求 CLDO1 → VCC-PC → eMMC VCCQ = 1.8V，但 boot0/U-Boot 将 CLDO1 留在 2.1V；DTS 的 `sunxi-dis-signal-vol-sw` 又让内核跳过 vqmmc 电压切换，导致 2.1V 一直未被纠正。2.1V 不在 1.8V 模式（1.70～1.95V）内，也不在 3.3V 模式（2.7～3.6V）内，时序余量不足，先出现命令响应 CRC 错（RCE），再发展为 CMD12/CMD25 超时（RTO）。
 
 2. **致命层：BSP 驱动把链路错误放大成 panic / 只读。**  
    包括重复 `INIT_DELAYED_WORK` 破坏 workqueue、CQE recovery 不清理遗留 `host->mrq`、HS200 tuning 延迟误用于 HS400。
+
+3. **衍生问题：CLDO1 1.8V 约束触发 AXP2202 驱动潜伏 bug。**  
+   约束收紧后，注册阶段必须把 2.1V 改成 1.8V，`set_voltage_time_sel()` 却拿到 MFD 结构体指针当 `step/final`，算出上亿微秒的延时并 `mdelay()` 死等。修复见 4.3 与第 7 章。
 
 **A/B 验证结果：**
 
@@ -240,11 +244,29 @@ reg_cldo1: cldo1 {
 axp2202-cldo1: Bringing 2100000uV into 1800000-1800000uV
 ```
 
-### 4.3 补丁与产物
+> 注意：这条约束是消除 VCCQ 2.1V 的关键，但它会触发 4.3 描述的 AXP2202 驱动 bug。
+> 两者必须一起部署，否则每次启动都会多等 126 秒以上。
 
-- 完整补丁：`T527-eMMC-fix.patch`，基于原始 BSP 源码基线；
-- 补丁已通过 `patch -p1 --dry-run` 验证，并实际应用于原始文件副本，结果与目标源码树一致；
-- 部署时使用 1.8V 修复 DTB。
+### 4.3 AXP2202 regulator 驱动修改
+
+`bsp/drivers/power/regulator/axp2101-regulator.c`：
+
+- 把 `axp_reg_data` 的 `devm_kzalloc()` 提前到 `devm_regulator_register()` 之前；
+- 设置 `config.driver_data = rdev_data`，使注册期间的 `set_voltage_time_sel()` 拿到正确对象；
+- 注册完成后仍按 DT 的 `regulator-step-delay-us` / `regulator-final-delay-us` 填充，
+  运行期调压行为不变。
+
+根因与验证见第 7 章。
+
+### 4.4 补丁与产物
+
+- 完整补丁：`T527-eMMC-fix.patch`，基于 `linux-5.15.tgz` 基线，包含 4 个文件：
+  - `bsp/drivers/mmc/sunxi-mmc.c`
+  - `bsp/drivers/mmc/sunxi-mmc-v4p5x.c`
+  - `arch/arm64/boot/dts/allwinner/sun55i-t527-avaota-a1.dts`
+  - `bsp/drivers/power/regulator/axp2101-regulator.c`
+- 补丁已通过 `patch -p1 --dry-run` 验证；实际应用到基线后与目标源码树逐字节一致；
+- 部署时使用 1.8V 修复 DTB + 修复后的 `Image` + 重新生成的 initramfs。
 
 ---
 
@@ -291,9 +313,116 @@ journalctl -b -k | grep -E 'smc 1 p2|I/O error|Remounting|retry give|panic|Oops'
 
 1. **保持 VCCQ 1.8V**：不要回到 2.1V；2.1V 已通过 A/B 复现，属于超规格运行。
 2. **保留驱动补丁**：即使 VCCQ 正常，workqueue/CQE recovery 修复仍应保留。
-3. **eMMC 型号较老**：`HAG4a2` 生产日期约 2017 年，健康度为 `life_time=0x01 0x01`、`pre_eol_info=0x01`。若后续仍偶发 `RCE/RTO`，优先降级到 HS200 150 MHz 或 HS400 100 MHz。
-4. **风扇影响**：A/B 两段均使用板载 USB 风扇，主要变量是 VCCQ。若要单独验证风扇的供电/震动/EMI，可用外部 5V 供电并将风扇与板子隔离，作为对照实验。
-5. **官方仓库**：`AvaotaSBC/linux` 的 `linux-5.15` 分支未包含本次修复；补丁需本地保留。
-6. **位置假设**：若再次偶发，先记录失败 LBA，再决定是否需要坏块测试。
+3. **保留 AXP2202 驱动修改**：它与 DTS 的 1.8V 约束是一对，缺一个就会在启动时卡 126 秒以上（见第 7 章）。
+4. **eMMC 型号较老**：`HAG4a2` 生产日期约 2017 年，健康度为 `life_time=0x01 0x01`、`pre_eol_info=0x01`。若后续仍偶发 `RCE/RTO`，优先降级到 HS200 150 MHz 或 HS400 100 MHz。
+5. **风扇影响**：A/B 两段均使用板载 USB 风扇，主要变量是 VCCQ。若要单独验证风扇的供电/震动/EMI，可用外部 5V 供电并将风扇与板子隔离，作为对照实验。
+6. **官方仓库**：`AvaotaSBC/linux` 的 `linux-5.15` 分支未包含本次修复；补丁需本地保留。
+7. **位置假设**：若再次偶发，先记录失败 LBA，再决定是否需要坏块测试。
+
+---
+
+## 7. 衍生问题：CLDO1 1.8V 约束引发的启动卡顿（126 秒）
+
+### 7.1 现象
+
+dmesg 中 `axp2202-cldo1` 把电压从 2.1V 纠正到 1.8V 时长时间停顿：
+
+```text
+[    0.953592] axp2202-cldo1: Bringing 2100000uV into 1800000-1800000uV
+[  127.534759] axp2202-cldo1: supplied by regulator-dummy
+```
+
+两次启动分别为 **126.58 s / 150.52 s**，时长不固定。
+处理前 `systemd-analyze`：`kernel 2min 15.8s + userspace 2min 35s = 4min 50s`。
+
+### 7.2 与 eMMC 补丁的关系
+
+不是 eMMC 驱动补丁引入的，而是同一份补丁里的 **DTS 改动**触发了 AXP 驱动中早已存在的 bug。
+
+| 阶段 | `reg_cldo1` 约束 | 注册时是否调压 | 是否卡顿 |
+| --- | --- | --- | --- |
+| eMMC 补丁前 | 500000–3500000 µV | 2100mV 在范围内，不调压 | 否 |
+| eMMC 补丁后 | 1800000–1800000 µV | 2100mV 越界，必须调压 | 是 |
+
+`regulator_register()` → `set_machine_constraints()` → `machine_constraints_voltage()`
+在 `apply_uV` 生效且当前电压越界时调用 `_regulator_do_set_voltage()`，
+后者在电压写成功后会调用 `ops->set_voltage_time_sel()` 计算"电压爬升时间"，
+再用 `mdelay()` 等待。
+
+### 7.3 定位过程
+
+1. 对比 dmesg 时间戳，确认 126 s 空档位于 cldo1 注册流程内；
+2. 运行态实测 `i2cget` 只有 4~7 ms，排除 I2C 总线本身；
+3. 内核未开 `CONFIG_FTRACE`、`CONFIG_SOFTLOCKUP_DETECTOR`，长时间 `mdelay()` 不会告警；
+4. 临时插桩 `_regulator_do_set_voltage()`、`set_machine_constraints()`、`regulator_register()`、
+   `__i2c_transfer()`（>100ms 才打印）；
+5. 结果：没有任何 >100ms 的 I2C 传输，卡顿 100% 在 `_regulator_do_set_voltage()` 内部；
+6. 在 `axp2101_set_voltage_time_sel()` 中打印入参和中间值：
+
+   ```text
+   AXPDBG axp2202-cldo1: drvdata=ffffff80002fbe80 old=16 new=13
+          step=42143776 final=4294967168 -> 126431200 us
+   ```
+
+### 7.4 根因
+
+`axp2101_set_voltage_time_sel()` 通过 `rdev_get_drvdata()` 取 `axp_reg_data`：
+
+```c
+struct axp_reg_data {
+    struct regulator_delay rdev_delay;   /* offset 0: u32 step; u32 final */
+    ...
+};
+```
+
+但 `axp2101_regulator_probe()` 的顺序是：
+
+```c
+struct regulator_config config = { .driver_data = axp20x };   /* MFD 结构体 */
+...
+rdev = devm_regulator_register(&pdev->dev, desc, &config);    /* 注册，内部会调压 */
+...
+rdev_data = devm_kzalloc(...);                                /* 太晚了 */
+rdev->reg_data = rdev_data;
+```
+
+于是注册阶段 `rdev_get_drvdata()` 返回的是 `struct axp20x_dev *`，
+其第一个成员是 `struct device *dev`：
+
+- `step` = `dev` 指针低 32 位 = `0x02832DA0` = 42143776
+- `final` = `dev` 指针高 32 位 = `0xFFFFFF80` = 4294967168
+
+`3 * step + final` 按 32 位截断得到 **126431200 µs**，`mdelay(126431)` 死等约 126 秒。
+每次启动 `dev` 指针地址不同，所以耗时不固定（126 s / 150 s）。
+
+### 7.5 修复
+
+见 4.3。注册期 delay 为 0，运行期仍按 DT 的 `step/final` 等待。
+
+### 7.6 验证结果（内核 #4）
+
+```text
+[    0.959988] axp2202-cldo1: Bringing 2100000uV into 1800000-1800000uV
+[    0.966768] axp2202-cldo1: supplied by regulator-dummy
+```
+
+| 指标 | 修复前 | 修复后 |
+| --- | --- | --- |
+| cldo1 调压耗时 | 126.4 s | **6.8 ms** |
+| kernel 启动 | 2min 15.8s | **9.10 s** |
+| userspace | 2min 35s | 9.55 s（mask networkd 等待后，见网络配置文档） |
+| 总启动 | 4min 50s | **18.66 s** |
+| 其它 >1s 空档 | 15.3 s、12.3 s | 消失（同一 bug） |
+| eMMC 状态 | HS400 150MHz / 1.8V | HS400 150MHz / 1.8V |
+| `smc 1` 错误 | 0 | 0 |
+| 根分区 | rw,noatime | rw,noatime |
+
+### 7.7 其它观察
+
+1. **`smc 2 p1 err, cmd 52/7, RTO` 共 9 次**：与本次修改无关，修复前后次数完全一致，
+   属于 mmc2（SD/SDIO）侧问题。
+2. **用户态 2 分钟**是另一个独立问题（`systemd-networkd-wait-online`），
+   处理记录见 `T527-启动优化-网络配置.md`。
+3. 板端可清理：`/lib/modules/5.15.154.bak`（107M）、`/boot/Image.good`（27M）。
 
 
