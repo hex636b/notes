@@ -139,7 +139,27 @@
  	} else {
 --- a/arch/arm64/boot/dts/allwinner/sun55i-t527-avaota-a1.dts
 +++ b/arch/arm64/boot/dts/allwinner/sun55i-t527-avaota-a1.dts
-@@ -2426,6 +2426,10 @@
+@@ -2233,8 +2233,17 @@
+ 			};
+ 			reg_cldo1: cldo1 {
+ 				regulator-name = "axp2202-cldo1";
+-				regulator-min-microvolt = <500000>;
+-				regulator-max-microvolt = <3500000>;
++				/*
++				 * CLDO1 feeds VCC-PC, which is the eMMC VCCQ rail
++				 * (U8 VCCQ pins).  The schematic specifies 1.8V,
++				 * but boot0/U-Boot leaves the PMIC at 2.1V and
++				 * sunxi-dis-signal-vol-sw stops the kernel from
++				 * changing it.  Constrain it to 1.8V so the
++				 * regulator core fixes the voltage at registration;
++				 * 2.1V is out of spec for HS200/HS400 I/O.
++				 */
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
+ 				regulator-enable-ramp-delay = <1000>;
+ 			};
+ 			reg_cldo2: cldo2 {
+@@ -2426,6 +2435,10 @@
  	cqe-on;
  	ctl-cmdq-md = <0x2>;
  	max-frequency = <150000000>;

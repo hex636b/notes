@@ -49,7 +49,7 @@ Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 ## 安装软件
 sudo timedatectl set-timezone Asia/Shanghai
 sudo apt remove  ufw  vim-common; sudo apt install vim
-sudo apt install sshpass usbutils v4l-utils strace samba samba-common nfs-kernel-server
+sudo apt install sshpass usbutils v4l-utils strace samba samba-common nfs-kernel-server tree
 
 
 ## 串口自动登录， 只保留115200波特率
