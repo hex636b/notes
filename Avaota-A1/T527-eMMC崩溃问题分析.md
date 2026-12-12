@@ -2,7 +2,7 @@
 
 - 日期：2026-12-12
 - 平台：Avaota-A1，Allwinner T527
-- 内核：修复后 `5.15.154 #4 SMP PREEMPT`（原始故障内核 `5.15.154-ga464bc4feaff #1`）
+- 内核：当前 `5.15.154 #1 SMP PREEMPT`（2026-12-12 15:57 干净源码 + 补丁重建）；此前 `#4` 为同一修复的旧构建（原始故障内核 `5.15.154-ga464bc4feaff #1`）
 - eMMC：`HAG4a2`（`/dev/mmcblk1`），HS400，8 bit，150 MHz，CQE 开启
 - 根文件系统：eMMC `/dev/mmcblk1p2`（当前 eMMC 独立启动，SD 卡已拔出；原始故障时根文件系统在 SD 卡）
 - 现象：持续写入 eMMC 约 1～2 分钟后出现 I/O 错误、ext4 journal abort、文件系统只读，最终内核 panic
@@ -26,7 +26,7 @@
 
 **一句话总结：HS400 时序问题是导火索；BSP 驱动重复初始化已入队的 delayed work 是直接死因；CQE recovery 不清理僵死请求把小错误放大成了文件系统只读。**
 
-**修复后验证：** 在 eMMC 独立启动环境下，内核 `#4` + 调优 DTB 连续两次冷启动均稳定进入 150 MHz HS400；4 路并发 30 分钟写压测完成约 **122 GiB** 大文件写入和 **11,130 次** 4K `fsync`，全程零 RCE/RTO/I/O error、零 CQE recovery、无 panic，文件系统保持读写，eMMC 健康度正常。原崩溃链未再复现。
+**修复后验证：** 在 eMMC 独立启动环境下，旧构建 `#4` + 调优 DTB 完成两次冷启动和 30 分钟、约 **122 GiB** + **11,130 次** 4K `fsync` 的长压测；干净源码 + 补丁重建的 `#1` 也完成 10 分钟、约 **41 GiB** + **5,739 次** 4K `fsync` 压测。两轮均全程 150 MHz HS400，零 RCE/RTO/I/O error、零 CQE recovery、无 panic，文件系统保持读写，eMMC 健康度正常。原崩溃链未再复现。
 
 ---
 
@@ -289,13 +289,13 @@ if (host->tuning_in_kernel && timing != MMC_TIMING_MMC_HS400) {
 
 > `bsp/drivers/mmc/cqhci-core.c` 和 `kernel/workqueue.c` 仅用于根因分析，本次未修改。
 
-**完整补丁：** `~/work/avaota/T527-eMMC-fix.patch`，基于 `linux-linux-5.15.zip` 中的原始文件生成，包含上述 3 个源码文件的全部修改。已用原始文件副本执行 `patch -p1` 校验，应用后与当前工作树完全一致。
+**完整补丁：** `~/work/avaota/T527-eMMC-fix.patch`，基于原始 BSP 源码基线生成，包含上述 3 个源码文件的全部修改。已在原始文件副本上执行 `patch -p1` 校验，并应用到干净源码树 `linux-5.15` 后重新完整编译验证。
 
 **编译产物：**
 
 | 文件 | 说明 |
 | --- | --- |
-| `arch/arm64/boot/Image` | 重新编译的内核镜像（当前 `#4`，md5 `771fedf1a7bcaa3a6c8015725af0e058`） |
+| `arch/arm64/boot/Image` | 重新编译的内核镜像（当前 `#1`，md5 `661ac1a534ccc147ddba3e50a5bffa77`） |
 | `arch/arm64/boot/dts/allwinner/sun55i-t527-avaota-a1.dtb` | 带 `execute_tuning_in_kernel` 的 DTB |
 | `out_modules/lib/modules/5.15.154/` | `modules_install` 生成的模块目录 |
 | `System.map` | 内核符号表 |
@@ -305,7 +305,7 @@ if (host->tuning_in_kernel && timing != MMC_TIMING_MMC_HS400) {
 
 | 目标路径 | 说明 |
 | --- | --- |
-| `/boot/Image` | 新内核镜像（`#4`，含 HS400 采样延迟修复） |
+| `/boot/Image` | 新内核镜像（当前 `#1`，md5 `661ac1a5…`，含 HS400 采样延迟修复） |
 | `/boot/dtb/allwinner/sun55i-t527-avaota-a1.dtb` | 调优 DTB（当前生效） |
 | `/boot/initrd.img-5.15.154` | 新生成 initramfs（15 MB，实际为 zstd） |
 | `/boot/uInitrd` | U-Boot 格式 initrd |
@@ -313,7 +313,7 @@ if (host->tuning_in_kernel && timing != MMC_TIMING_MMC_HS400) {
 | `/boot/System.map-5.15.154` | 新内核符号表 |
 | `/lib/modules/5.15.154/` | 新内核模块（107 MB） |
 
-以上为 2026-12-12 15:25 重烧原始镜像后重新部署的实际内容。`/boot/extlinux/extlinux.conf` 为原始镜像自带的单一 `AvaotaOS` 条目，未再添加额外启动项。
+以上为 2026-12-12 16:24 干净源码 + 补丁重建后的实际部署内容（`System.map`/`config` 于 16:52 补齐）。`/boot/extlinux/extlinux.conf` 为原始镜像自带的单一 `AvaotaOS` 条目，未再添加额外启动项。
 
 ---
 
@@ -324,16 +324,19 @@ if (host->tuning_in_kernel && timing != MMC_TIMING_MMC_HS400) {
 已执行的构建命令：
 
 ```bash
-cd ~/work/avaota/linux-linux-5.15
-CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make -j16 dtbs Image
+cd ~/work/avaota/linux-5.15
+CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make sun55i_t527_bsp_defconfig
+CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make -j16
+CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make modules_install INSTALL_MOD_PATH=./out_modules
 ```
 
 产物：
 
 - `arch/arm64/boot/Image`
 - `arch/arm64/boot/dts/allwinner/sun55i-t527-avaota-a1.dtb`
+- `out_modules/lib/modules/5.15.154/`
 
-`#4` 只修改了 `bsp/drivers/mmc/sunxi-mmc-v4p5x.c`，因此只重新执行了 `make -j16 Image`，DTB 未变化。
+当前 `linux-5.15` 是从干净原始源码 + `T527-eMMC-fix.patch` 重新执行 defconfig 和完整编译得到的 `#1`（2026-12-12 15:57）；`#4` 是此前在旧工作树上只重编 `Image` 的构建。
 
 由于 `CONFIG_AW_MMC=y`，MMC 驱动是内建的，本次修改**不需要更新内核模块**，只需替换 `Image` 和 DTB。
 
@@ -343,7 +346,7 @@ CROSS_COMPILE=aarch64-linux-gnu- ARCH=arm64 make -j16 dtbs Image
 # 板端挂载主机 NFS
 sudo mkdir -p /home/avaota/work
 sudo mount -t nfs 192.168.1.24:/home/konga/work /home/avaota/work
-cd /home/avaota/work/avaota/linux-linux-5.15
+cd /home/avaota/work/avaota/linux-5.15
 
 # 模块（107 MB，小文件较多；实际用 tar 包避免 NFS 逐文件拷贝过慢）
 sudo rm -fr /lib/modules/5.15.154
@@ -494,6 +497,8 @@ dmesg -w | grep -E "cmd [0-9]+, (RCE|RTO)|I/O error|Aborting|Kernel panic|Oops|r
 - [x] 内核 `#4` + 调优 DTB 的 30 分钟 HS400 长压测（约 122 GiB + 11,130 次 4K fsync，全程 150 MHz HS400，无错误、无 panic）
 - [x] 最终部署核对（内核/DTB/模块/initrd/System.map/config）
 - [x] 重烧原始镜像后重新执行第 2-7 步部署，并通过 2 分钟 HS400 短压测
+- [x] 干净源码 + `T527-eMMC-fix.patch` 重建内核 `#1`（2026-12-12 15:57）并部署
+- [x] 内核 `#1` + 调优 DTB 的 10 分钟 HS400 压测（约 41 GiB + 5,739 次 4K fsync，全程 150 MHz HS400，无错误、无 panic）
 
 ---
 
@@ -509,6 +514,7 @@ dmesg -w | grep -E "cmd [0-9]+, (RCE|RTO)|I/O error|Aborting|Kernel panic|Oops|r
 - eMMC 上已部署带补丁的新内核：
   - 初始部署内核：`5.15.154 #3 SMP PREEMPT Sat Dec 12 12:02:16 CST 2026`（驱动补丁 + DTS）
   - 修复 HS400 采样延迟后升级为：`5.15.154 #4 SMP PREEMPT Sat Dec 12 12:44:58 CST 2026`（见 10.4）
+  - 干净源码 + 补丁重建：`5.15.154 #1 SMP PREEMPT Sat Dec 12 15:57:29 CST 2026`（当前运行，见 10.4 末尾）
   - `/boot/Image` 中可检索到 `drop stale request` 补丁标记；
   - `/boot/dtb/allwinner/sun55i-t527-avaota-a1.dtb` 当前为调优 DTB，包含 `execute_tuning_in_kernel`；
   - 模块目录 `/lib/modules/5.15.154` 已替换，`depmod` 通过；
@@ -568,7 +574,7 @@ if (host->tuning_in_kernel) {
 
 原始 DTB 不启用内核 tuning，走 HS400 专用延迟表，因此 44 GB 压测稳定。
 
-**修复（内核 `#4`）：** 在 `bsp/drivers/mmc/sunxi-mmc-v4p5x.c` 的 `sunxi_mmc_set_clk_dly()` 中，kernel tuning 采样延迟只用于非 HS400 模式；HS400 继续使用专用延迟表和 `sunxi_mmc_get_hs400_cmd_dly()`。
+**修复（源码修改，`#4`/`#1` 均包含）：** 在 `bsp/drivers/mmc/sunxi-mmc-v4p5x.c` 的 `sunxi_mmc_set_clk_dly()` 中，kernel tuning 采样延迟只用于非 HS400 模式；HS400 继续使用专用延迟表和 `sunxi_mmc_get_hs400_cmd_dly()`。
 
 ```c
 if (host->tuning_in_kernel && timing != MMC_TIMING_MMC_HS400) {
@@ -583,7 +589,7 @@ if (host->tuning_in_kernel && timing != MMC_TIMING_MMC_HS400) {
 }
 ```
 
-**验证结果（内核 `#4` + 调优 DTB）：**
+**验证结果（旧构建 `#4` + 调优 DTB）：**
 
 - 内核：`5.15.154 #4 SMP PREEMPT Sat Dec 12 12:44:58 CST 2026`；
 - eMMC 完成 HS200 tuning（`tuning result: 7 - 61, best: 34`）后成功切换到 HS400：
@@ -599,4 +605,6 @@ if (host->tuning_in_kernel && timing != MMC_TIMING_MMC_HS400) {
 
 **重烧后重新部署（15:25）：** 板子重烧原始镜像后，按第 2-7 步重新部署同一套 `#4` 产物：模块 107 MB、`Image` md5 `771fedf1…`、DTB md5 `80887f55…`、initrd 15 MB、uInitrd 15 MB、`System.map` 5 MB、`config` 177 KB。重启后内核为 `5.15.154 #4`，eMMC 仍为 150 MHz HS400（HS200 tuning `7 - 61, best: 34`）；2 分钟短压测约 8.25 GB + 1,095 次 4K fsync，零 RCE/RTO/I/O error、无 panic。模块拷贝因 NFS 小文件较慢，改为主机打 tar 包、板端解包，最终目录与 `cp -r` 一致。
 
-**最终结论：** 内核 `#4`（驱动超时 work / CQE recovery 修复 + HS400 采样延迟修复）配合调优 DTB，已在 eMMC 上通过多次冷启动、10 分钟和 30 分钟两轮 HS400 并发写压测，以及重烧原始镜像后的重新部署验证；最长一轮约 122 GiB + 11,130 次 4K fsync，未再出现 RCE/RTO、`request already pending`、`timer timout`、CQE recovery 卡死或 `process_one_work` panic。当前 `/boot/extlinux/extlinux.conf` 为单一 `AvaotaOS` 启动项（内核 `#4` + 调优 DTB）。
+**干净源码 + 补丁重建（15:57 / 16:24）：** 在 `~/work/avaota/linux-5.15` 上用干净原始源码 + `T527-eMMC-fix.patch` 重新执行 `make sun55i_t527_bsp_defconfig`、`make -j16` 和 `modules_install`，得到新构建 `5.15.154 #1`。部署后 `/boot/Image` md5 `661ac1a5…`，DTB md5 `80887f55…`，initrd/uInitrd 各 15 MB，`/lib/modules/5.15.154` 107 MB，`System.map`/`config` 于 16:52 补齐。重启后内核为 `5.15.154 #1 SMP PREEMPT Sat Dec 12 15:57:29 CST 2026`，eMMC 保持 150 MHz HS400（HS200 tuning `7 - 61, best: 34`）。10 分钟压测（16:52～17:02）：4 路 × 41 轮 × 256 MiB ≈ **41 GiB**，另完成 **5,739 次** 4K `fsync`；10 个检查点全部为 150 MHz HS400，最高温度约 **49.7°C**，`RCE/RTO/I/O error/Aborting/panic/Oops/request already pending/timer timout` 计数为 **0**。
+
+**最终结论：** 同一套源码修复（超时 work / CQE recovery + HS400 采样延迟）已在旧构建 `#4` 和干净源码重建的 `#1` 上验证：`#4` 完成 30 分钟、约 122 GiB + 11,130 次 4K `fsync` 长压测；`#1` 完成 10 分钟、约 41 GiB + 5,739 次 4K `fsync` 压测。两轮均保持 150 MHz HS400，未再出现 RCE/RTO、`request already pending`、`timer timout`、CQE recovery 卡死或 `process_one_work` panic。当前运行 `5.15.154 #1`，`/boot/extlinux/extlinux.conf` 为单一 `AvaotaOS` 启动项（调优 DTB）。
